@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>나만의 AI 영어 회화 튜터</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; background-color: #f4f6f9; display: flex; flex-direction: column; height: 100vh; }
+    header { background: #2c3e50; color: white; padding: 15px 20px; display: flex; justify-content: space-between; align-items: center; }
+    header h1 { margin: 0; font-size: 1.2rem; }
+    #settingsBtn { background: #34495e; color: white; border: none; padding: 8px 12px; border-radius: 6px; cursor: pointer; }
+
+    #configPanel { background: #fff; padding: 15px 20px; border-bottom: 1px solid #ddd; display: none; flex-wrap: wrap; gap: 10px; align-items: center; }
+    #configPanel input, #configPanel select { padding: 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 0.9rem; }
+    #apiKey { flex: 1; min-width: 200px; }
+
+    #chatBox { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 15px; }
+    .msg { max-width: 80%; padding: 12px 16px; border-radius: 14px; line-height: 1.5; font-size: 1.05rem; }
+    .user { align-self: flex-end; background: #007bff; color: white; border-bottom-right-radius: 4px; }
+    .ai { align-self: flex-start; background: white; color: #333; border: 1px solid #e0e0e0; border-bottom-left-radius: 4px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+    .feedback { font-size: 0.85rem; color: #e67e22; margin-top: 8px; padding-top: 8px; border-top: 1px dashed #eee; }
+
+    #controls { background: white; padding: 15px; border-top: 1px solid #ddd; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    .status-row { display: flex; align-items: center; gap: 8px; font-size: 0.92rem; color: #444; }
+    .badge { padding: 3px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; background: #e9ecef; color: #495057; }
+    .badge.listening { background: #ffe3e3; color: #c92a2a; }
+    .badge.speech { background: #d3f9d8; color: #2b8a3e; }
+    .badge.error { background: #fff3bf; color: #ad6800; }
+
+    #meterWrap { width: 240px; height: 10px; background: #edf2f7; border-radius: 999px; overflow: hidden; }
+    #meterBar { width: 0%; height: 100%; background: #2b8a3e; transition: width 0.08s linear; }
+    #liveTranscript { min-height: 20px; font-size: 0.9rem; color: #666; font-style: italic; text-align: center; max-width: 90%; }
+
+    #micBtn { width: 70px; height: 70px; border-radius: 50%; border: none; background: #007bff; color: white; font-size: 1.8rem; cursor: pointer; box-shadow: 0 4px 10px rgba(0,123,255,0.3); transition: all 0.2s; }
+    #micBtn.listening { background: #e74c3c; transform: scale(1.08); box-shadow: 0 4px 15px rgba(231,76,60,0.5); }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>🗣️ AI 영어 회화 튜터</h1>
+    <button id="settingsBtn">⚙️ 설정</button>
+  </header>
+
+  <div id="configPanel">
+    <input type="password" id="apiKey" placeholder="Gemini API 키를 붙여넣으세요">
+    <select id="level">
+      <option value="초급(쉬운 단어와 짧은 문장)">수준: 초급</option>
+      <option value="중급(자연스러운 일상 회화)" selected>수준: 중급</option>
+      <option value="고급(전문적이고 풍부한 어휘)">수준: 고급</option>
+    </select>
+    <select id="rate">
+      <option value="0.8">말하기 속도: 느리게</option>
+      <option value="1.0" selected>말하기 속도: 보통</option>
+      <option value="1.2">말하기 속도: 빠르게</option>
+    </select>
+    <button onclick="saveConfig()" style="padding:8px 14px; background:#27ae60; color:white; border:none; border-radius:6px; cursor:pointer;">저장</button>
+  </div>
+
+  <div id="chatBox">
+    <div class="msg ai">
+      Hello! 마이크 버튼을 누르면 하단에 <b>상태 배지</b>와 <b>실시간 음성 레벨 바</b>가 움직입니다.
+    </div>
+  </div>
+
+  <div id="controls">
+    <div class="status-row">
+      <span id="stateBadge" class="badge">대기 중</span>
+      <span id="status">마이크 버튼을 누르고 영어로 말해보세요</span>
+    </div>
+    <div id="meterWrap"><div id="meterBar"></div></div>
+    <div id="liveTranscript"></div>
+    <button id="micBtn">🎤</button>
+  </div>
+
+  <script>
+    const settingsBtn = document.getElementById('settingsBtn');
+    const configPanel = document.getElementById('configPanel');
+    const apiKeyInput = document.getElementById('apiKey');
+    const levelSelect = document.getElementById('level');
+    const rateSelect = document.getElementById('rate');
+    const chatBox = document.getElementById('chatBox');
+    const micBtn = document.getElementById('micBtn');
+    const statusText = document.getElementById('status');
+    const stateBadge = document.getElementById('stateBadge');
+    const meterBar = document.getElementById('meterBar');
+    const liveTranscript = document.getElementById('liveTranscript');
+
+    let conversationHistory = [];
+    let isListening = false;
+    let audioCtx, analyser, micStream, meterRafId;
+
+    apiKeyInput.value = localStorage.getItem('gemini_api_key') || '';
+    if (!apiKeyInput.value) configPanel.style.display = 'flex';
+
+    settingsBtn.onclick = () => {
+      configPanel.style.display = configPanel.style.display === 'flex' ? 'none' : 'flex';
+    };
+
+    function saveConfig() {
+      localStorage.setItem('gemini_api_key', apiKeyInput.value.trim());
+      configPanel.style.display = 'none';
+      alert('설정이 저장되었습니다!');
+    }
+
+    function setState(mode, label, message) {
+      stateBadge.className = `badge ${mode}`;
+      stateBadge.innerText = label;
+      statusText.innerText = message;
+    }
+
+    // 실시간 마이크 입력 레벨 표시 (Web Audio API)
+    async function startAudioMeter() {
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+        micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioCtx.createMediaStreamSource(micStream);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        const tick = () => {
+          if (!analyser) return;
+          analyser.getByteFrequencyData(data);
+          const avg = data.reduce((a, b) => a + b, 0) / data.length;
+          const pct = Math.min(100, Math.round((avg / 90) * 100));
+          meterBar.style.width = `${pct}%`;
+          meterRafId = requestAnimationFrame(tick);
+        };
+        tick();
+      } catch (e) {
+        console.warn('Meter error:', e);
+      }
+    }
+
+    function stopAudioMeter() {
+      if (meterRafId) cancelAnimationFrame(meterRafId);
+      meterRafId = null;
+      meterBar.style.width = '0%';
+      if (micStream) micStream.getTracks().forEach(t => t.stop());
+      micStream = null;
+      if (audioCtx) audioCtx.close().catch(() => {});
+      audioCtx = null;
+      analyser = null;
+    }
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setState('error', '미지원', '이 브라우저는 음성 인식을 지원하지 않습니다. Chrome을 사용해 주세요.');
+    }
+
+    const recognition = SpeechRecognition ? new SpeechRecognition() : null;
+    if (recognition) {
+      recognition.lang = 'en-US';
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+
+      recognition.onstart = () => {
+        isListening = true;
+        micBtn.classList.add('listening');
+        liveTranscript.innerText = '';
+        setState('listening', '듣는 중', '마이크 활성됨 — 영어로 말씀하세요');
+        startAudioMeter();
+      };
+
+      recognition.onspeechstart = () => {
+        setState('speech', '음성 감지됨', '목소리를 인식하고 있습니다...');
+      };
+
+      recognition.onspeechend = () => {
+        setState('listening', '처리 중', '말씀이 끝나서 문장을 확정하는 중입니다');
+      };
+
+      recognition.onerror = (event) => {
+        isListening = false;
+        micBtn.classList.remove('listening');
+        stopAudioMeter();
+        const reasonMap = {
+          'not-allowed': '마이크 권한이 거부되었습니다. (HTTPS 또는 브라우저 권한 확인)',
+          'service-not-allowed': '음성 서비스가 차단되었습니다. (로컬 file:// 환경일 수 있음)',
+          'no-speech': '음성이 감지되지 않았습니다. 다시 눌러 말해 보세요.',
+          'audio-capture': '마이크 장치를 찾을 수 없습니다.',
+          'network': '네트워크 오류로 음성 인식에 실패했습니다.'
+        };
+        const msg = reasonMap[event.error] || `음성 인식 오류: ${event.error}`;
+        setState('error', '오류', msg);
+      };
+
+      recognition.onend = () => {
+        isListening = false;
+        micBtn.classList.remove('listening');
+        stopAudioMeter();
+        if (!stateBadge.classList.contains('error')) {
+          setState('', '대기 중', '마이크 버튼을 누르고 영어로 말해보세요');
+        }
+      };
+
+      recognition.onresult = async (event) => {
+        let interim = '';
+        let finalText = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const transcript = event.results[i][0].transcript;
+          if (event.results[i].isFinal) finalText += transcript;
+          else interim += transcript;
+        }
+        liveTranscript.innerText = interim ? `인식 중: "${interim}"` : '';
+        if (finalText.trim()) {
+          liveTranscript.innerText = '';
+          addMessage(finalText.trim(), 'user');
+          await askGemini(finalText.trim());
+        }
+      };
+    }
+
+    micBtn.onclick = () => {
+      if (!recognition) return;
+      if (window.location.protocol === 'file:') {
+        setState('error', '보안 제한', 'file:// 경로에서는 마이크가 막힐 수 있습니다. HTTPS로 열어주세요.');
+      }
+      if (!apiKeyInput.value.trim()) {
+        alert('먼저 상단 ⚙️ 설정에서 API 키를 입력해 주세요!');
+        configPanel.style.display = 'flex';
+        return;
+      }
+      if (isListening) recognition.stop();
+      else {
+        try {
+          recognition.start();
+        } catch (e) {
+          setState('error', '시작 실패', e.message || '마이크를 시작할 수 없습니다.');
+        }
+      }
+    };
+
+    function addMessage(text, sender, feedback = '') {
+      const div = document.createElement('div');
+      div.className = `msg ${sender}`;
+      div.innerHTML = text;
+      if (feedback) {
+        div.innerHTML += `<div class="feedback">💡 <b>교정:</b> ${feedback}</div>`;
+      }
+      chatBox.appendChild(div);
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    async function askGemini(userText) {
+      setState('listening', 'AI 응답 중', 'AI가 답변을 생성하고 있습니다...');
+      const apiKey = apiKeyInput.value.trim();
+      const level = levelSelect.value;
+
+      const systemPrompt = `You are a friendly English conversation partner for a Korean learner.
+      Target level: ${level}.
+      Keep your spoken reply natural and concise (1-3 sentences) so it's easy to listen to.
+      Respond STRICTLY in JSON format with two keys:
+      "reply": Your natural English response to continue the conversation.
+      "feedback": Brief Korean feedback ONLY if the user made a grammar mistake or could sound more natural (leave empty string "" if it's already good).`;
+
+      conversationHistory.push({ role: "user", parts: [{ text: userText }] });
+
+      try {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            system_instruction: { parts: [{ text: systemPrompt }] },
+            contents: conversationHistory,
+            generationConfig: { responseMimeType: "application/json" }
+          })
+        });
+
+        const data = await res.json();
+        const rawText = data.candidates[0].content.parts[0].text;
+        const parsed = JSON.parse(rawText);
+
+        conversationHistory.push({ role: "model", parts: [{ text: parsed.reply }] });
+        addMessage(parsed.reply, 'ai', parsed.feedback);
+        speak(parsed.reply);
+        setState('', '대기 중', '마이크 버튼을 누르고 대화를 이어가세요');
+      } catch (err) {
+        console.error(err);
+        setState('error', 'API 오류', 'API 키나 네트워크를 확인해 주세요.');
+      }
+    }
+
+    function speak(text) {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'en-US';
+      utterance.rate = parseFloat(rateSelect.value);
+      window.speechSynthesis.speak(utterance);
+    }
+  </script>
+</body>
+</html>
